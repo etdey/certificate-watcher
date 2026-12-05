@@ -44,7 +44,17 @@ def starttls(sock: socket.socket, protocol: str, context: ssl.SSLContext,
 
 
 def _smtp_starttls(sock: socket.socket, context: ssl.SSLContext, host: str | None = None) -> ssl.SSLSocket:
-    """uses raw socket to initiate SMTP session and perform STARTTLS handshake."""
+    """
+    Establishes SMTP socket connection and performs STARTTLS handshake.
+
+    This function uses implementation specific knowledge of Python's smtplib
+    to manage the raw socket connection and intercept certificate verification
+    errors during STARTTLS. This represents a risk if the Python standard
+    library changes its implementation.
+
+    Returns:
+        ssl.SSLSocket: socket after SMTP STARTTLS
+    """
     smtp_client = smtplib.SMTP()  # instantiate SMTP without connecting
 
     # Used provided remote host name or else fall back to the socket's peer name
@@ -77,9 +87,21 @@ def _smtp_starttls(sock: socket.socket, context: ssl.SSLContext, host: str | Non
 
 
 def _imap_starttls(sock: socket.socket, context: ssl.SSLContext, host: str | None = None) -> ssl.SSLSocket:
-    """uses raw socket to initiate IMAP session and perform STARTTLS handshake."""
+    """
+    Establishes IMAP socket connection and performs STARTTLS handshake.
+    
+    This function uses implementation specific knowledge of Python's imaplib
+    to manage the raw socket connection and intercept certificate verification
+    errors during STARTTLS. This represents a risk if the Python standard
+    library changes its implementation.
+
+    Returns:
+        ssl.SSLSocket: socket after IMAP STARTTLS
+    """    
     resolved_host: str = host or str(sock.getpeername()[0])
 
+    # subclass to allow injection of pre-connected socket within
+    # IMAP4.__init__() → .open() → ._create_socket() call
     class _ConnectedIMAP(imaplib.IMAP4):
         def _create_socket(self, timeout: float | None = None) -> socket.socket:
             return sock
