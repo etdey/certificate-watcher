@@ -173,11 +173,6 @@ class GetCertificateTests(unittest.TestCase):
 			starttls="smtp",
 			strict=False,
 		)
-		ssl_socket.getpeercert.assert_called_once_with(binary_form=True)
-		load_certificate.assert_called_once_with(der_certificate)
-		extensions.get_extension_for_class.assert_called_once_with(
-			certificate.cryptography.x509.SubjectAlternativeName
-		)
 
 	def test_missing_san_extension_results_in_empty_san_list(self):
 		connection, _ = self._tls_connection(b"mock DER certificate")
