@@ -167,6 +167,8 @@ You can filter the reporting to show only warning and critical certificates:
 cert-watcher -c {your-config.yaml} -r critical -r warning
 ```
 
+Endpoint failures are always reported, even when `--report` filters certificate groups.
+
 If you want to see the report without sending notifications, you can report to the console only:
 ```sh
 cert-watcher -c {your-config.yaml} --console

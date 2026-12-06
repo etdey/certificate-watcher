@@ -5,6 +5,7 @@ Copyright (c) 2026 Eric Dey. All rights reserved.
 """
 
 import datetime
+import socket
 import unittest
 from argparse import Namespace
 from unittest.mock import call, patch
@@ -17,47 +18,47 @@ from certificate_watcher.config import AlertConfig, AppConfig, WatchTarget
 class CheckEndpointsTests(unittest.TestCase):
 	@staticmethod
 	def _certificate(host, days_until_expiration, time_since_valid=None):
-		today = datetime.datetime(2026, 9, 27, tzinfo=datetime.timezone.utc)
+		today = datetime.datetime(2026, 1, 31, tzinfo=datetime.timezone.utc)
 		return CertificateSummary(
-			host=host,
-			port=443,
-			subject=f"CN={host}",
-			issuer="CN=Example CA",
-			not_before=today,
-			not_after=today + datetime.timedelta(days=days_until_expiration),
-			time_since_valid=time_since_valid or datetime.timedelta(days=1),
-			time_until_expiration=datetime.timedelta(days=days_until_expiration),
-			san=[host],
+			host = host,
+			port = 443,
+			subject = f"CN={host}",
+			issuer = "CN=Example CA",
+			not_before = today,
+			not_after = today + datetime.timedelta(days=days_until_expiration),
+			time_since_valid = time_since_valid or datetime.timedelta(days=1),
+			time_until_expiration = datetime.timedelta(days=days_until_expiration),
+			san = [host],
 		)
 
 	def test_assigns_watch_metadata_and_classifies_expiration(self):
 		watches = [
 			WatchTarget(
-				id="healthy",
-				host="healthy.example.test",
-				port=443,
-				description="Healthy endpoint",
-				strict=True,
+				id = "healthy",
+				host = "healthy.example.test",
+				port = 443,
+				description = "Healthy endpoint",
+				strict = True,
 			),
 			WatchTarget(
-				id="warning",
-				host="warning.example.test",
-				port=465,
-				description="Warning endpoint",
-				starttls="smtp",
+				id = "warning",
+				host = "warning.example.test",
+				port = 465,
+				description = "Warning endpoint",
+				starttls = "smtp",
 			),
 			WatchTarget(
-				id="critical",
-				host="critical.example.test",
-				port=993,
-				description="Critical endpoint",
-				starttls="imap",
+				id = "critical",
+				host = "critical.example.test",
+				port = 993,
+				description = "Critical endpoint",
+				starttls = "imap",
 			),
 			WatchTarget(
-				id="not-yet-valid",
-				host="future.example.test",
-				port=443,
-				description="Future endpoint",
+				id = "not-yet-valid",
+				host = "future.example.test",
+				port = 443,
+				description = "Future endpoint",
 			),
 		]
 		certificates = [
@@ -79,11 +80,12 @@ class CheckEndpointsTests(unittest.TestCase):
 			"certificate_watcher.checker.cw_certificate.get_certificate",
 			side_effect=certificates,
 		) as get_certificate:
-			good, warning, critical = check_endpoints(Namespace(), config)
+			good, warning, critical, failures = check_endpoints(Namespace(), config)
 
 		self.assertEqual(good, [certificates[0]])
 		self.assertEqual(warning, [certificates[1]])
 		self.assertEqual(critical, [certificates[2], certificates[3]])
+		self.assertEqual(failures, [])
 		self.assertIs(critical[1], certificates[3])
 		self.assertEqual(
 			[
@@ -114,8 +116,30 @@ class CheckEndpointsTests(unittest.TestCase):
 		with patch("certificate_watcher.checker.cw_certificate.get_certificate") as get_certificate:
 			result = check_endpoints(Namespace(), AppConfig())
 
-		self.assertEqual(result, ([], [], []))
+		self.assertEqual(result, ([], [], [], []))
 		get_certificate.assert_not_called()
+
+	def test_lookup_failure_is_reported_and_later_watches_are_checked(self):
+		failed = WatchTarget(id="failed", host="missing.example.test", port=443, description="Missing")
+		healthy = WatchTarget(id="healthy", host="healthy.example.test", port=443)
+		certificate = self._certificate(healthy.host, 50)
+		config = AppConfig(watch=[failed, healthy])
+
+		with patch(
+			"certificate_watcher.checker.cw_certificate.get_certificate",
+			side_effect=[socket.gaierror(socket.EAI_NONAME, "name or service not known"), certificate],
+		) as get_certificate:
+			good, warning, critical, failures = check_endpoints(Namespace(), config)
+
+		self.assertEqual(good, [certificate])
+		self.assertEqual(warning, [])
+		self.assertEqual(critical, [])
+		self.assertEqual(len(failures), 1)
+		self.assertEqual(
+			(failures[0].host, failures[0].port, failures[0].error_type, failures[0].message),
+			(failed.host, failed.port, "host lookup", "name or service not known"),
+		)
+		self.assertEqual(get_certificate.call_count, 2)
 
 
 if __name__ == "__main__":

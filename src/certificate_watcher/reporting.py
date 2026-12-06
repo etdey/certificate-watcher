@@ -14,7 +14,10 @@ from certificate_watcher.config import AppConfig
 
 
 def _send_email_report(options: Namespace, cw_config: AppConfig, output_groups) -> None:
+
+    # select email subject marker by the first non-empty group
     ordered_groups = (
+        ("failures", "🟥"),
         ("critical", "🟥"),
         ("warning", "🟨"),
         ("good", "🟩"),
@@ -29,6 +32,19 @@ def _send_email_report(options: Namespace, cw_config: AppConfig, output_groups) 
     blocks = []
     for group, marker in ordered_groups:
         for cert in output_groups.get(group, []):
+            if group == "failures":
+                starttls = f" (starttls: {cert.cw_starttls})" if cert.cw_starttls else ""
+                blocks.append(
+                    "\n".join(
+                        (
+                            f"{marker} Endpoint {cert.host}:{cert.port}{starttls}",
+                            f"\tDescription: {cert.cw_description}",
+                            f"\tError: {cert.error_type}; {cert.message}",
+                        )
+                    )
+                )
+                continue
+
             starttls = f" (starttls: {cert.cw_starttls})" if cert.cw_starttls else ""
             unvalidated = " (unvalidated)" if not cert.validated else ""
             blocks.append(
@@ -38,7 +54,7 @@ def _send_email_report(options: Namespace, cw_config: AppConfig, output_groups) 
                         f"\tDescription: {cert.cw_description}",
                         f"\tSubject: {cert.subject}{unvalidated}",
                         f"\tIssuer: {cert.issuer}{unvalidated}",
-                        f"\tStarted: {cert.time_since_valid.days} days ago",
+                        f"\tStarted: {cert.not_before}, ({cert.time_since_valid.days} days ago)",
                         f"\tExpires: {cert.not_after}, ({cert.time_until_expiration.days} days left)",
                     )
                 )
@@ -104,12 +120,13 @@ def _send_email_report(options: Namespace, cw_config: AppConfig, output_groups) 
                 pass
 
 
-def send_reports(options: Namespace, cw_config: AppConfig, good_certs, warn_certs, crit_certs) -> None:
+def send_reports(options: Namespace, cw_config: AppConfig, good_certs, warn_certs, crit_certs, endpoint_failures) -> None:
 
     output_groups = {
         'good': [],
         'warning': [],
-        'critical': []
+        'critical': [],
+        'failures': endpoint_failures,
     }
     if 'good' in options.report:
         output_groups['good'] = good_certs

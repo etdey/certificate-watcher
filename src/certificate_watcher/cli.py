@@ -13,7 +13,16 @@ import certificate_watcher.config as cw_config
 import certificate_watcher.reporting as cw_reporting
 
 
-def report_console(options: argparse.Namespace, good_certs, warn_certs, crit_certs) -> None:
+def report_console(options: argparse.Namespace, good_certs, warn_certs, crit_certs, endpoint_failures) -> None:
+
+    if endpoint_failures:
+        print("\nEndpoint Failures:")
+        for failure in endpoint_failures:
+            starttls = f" (starttls: {failure.cw_starttls})" if failure.cw_starttls else ""
+            print(f"  Endpoint {failure.host}:{failure.port}{starttls}")
+            print(f"    Description: {failure.cw_description}")
+            print(f"    Error: {failure.error_type}: {failure.message}")
+            print()
 
     groups = [
         ('Critical Certificates', crit_certs),
@@ -68,12 +77,12 @@ def main(argv: list[str] | None = None) -> int:
     if options.report is None or len(options.report) == 0:
         options.report = report_choices
 
-    good_certs, warn_certs, crit_certs = cw_checker.check_endpoints(options, cert_config)
+    good_certs, warn_certs, crit_certs, endpoint_failures = cw_checker.check_endpoints(options, cert_config)
 
     if options.console:
-        report_console(options, good_certs, warn_certs, crit_certs)
+        report_console(options, good_certs, warn_certs, crit_certs, endpoint_failures)
     else:
-        cw_reporting.send_reports(options, cert_config, good_certs, warn_certs, crit_certs)
+        cw_reporting.send_reports(options, cert_config, good_certs, warn_certs, crit_certs, endpoint_failures)
 
     return 0
 

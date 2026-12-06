@@ -32,6 +32,17 @@ class CertificateSummary:
     cw_starttls: str = ""
 
 
+@dataclass
+class EndpointFailure:
+    host: str
+    port: int
+    error_type: str
+    message: str
+    cw_id: str = ""
+    cw_description: str = ""
+    cw_starttls: str = ""
+
+
 def create_ssl_context(strict: bool = True) -> ssl.SSLContext:
     """Creates an SSL context for connecting to a TLS server.
 
