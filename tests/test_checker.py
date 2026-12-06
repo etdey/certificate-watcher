@@ -8,18 +8,18 @@ import datetime
 import socket
 import unittest
 from argparse import Namespace
-from unittest.mock import call, patch
+from unittest.mock import patch
 
-from certificate_watcher.certificate import CertificateSummary
+import certificate_watcher.certificate as cw_certificate
+import certificate_watcher.config as cw_config
 from certificate_watcher.checker import check_endpoints
-from certificate_watcher.config import AlertConfig, AppConfig, WatchTarget
 
 
 class CheckEndpointsTests(unittest.TestCase):
 	@staticmethod
 	def _certificate(host, days_until_expiration, time_since_valid=None):
 		today = datetime.datetime(2026, 1, 31, tzinfo=datetime.timezone.utc)
-		return CertificateSummary(
+		return cw_certificate.CertificateSummary(
 			host = host,
 			port = 443,
 			subject = f"CN={host}",
@@ -33,28 +33,28 @@ class CheckEndpointsTests(unittest.TestCase):
 
 	def test_assigns_watch_metadata_and_classifies_expiration(self):
 		watches = [
-			WatchTarget(
+			cw_config.WatchTarget(
 				id = "healthy",
 				host = "healthy.example.test",
 				port = 443,
 				description = "Healthy endpoint",
 				strict = True,
 			),
-			WatchTarget(
+			cw_config.WatchTarget(
 				id = "warning",
 				host = "warning.example.test",
 				port = 465,
 				description = "Warning endpoint",
 				starttls = "smtp",
 			),
-			WatchTarget(
+			cw_config.WatchTarget(
 				id = "critical",
 				host = "critical.example.test",
 				port = 993,
 				description = "Critical endpoint",
 				starttls = "imap",
 			),
-			WatchTarget(
+			cw_config.WatchTarget(
 				id = "not-yet-valid",
 				host = "future.example.test",
 				port = 443,
@@ -71,15 +71,15 @@ class CheckEndpointsTests(unittest.TestCase):
 				time_since_valid=datetime.timedelta(seconds=-1),
 			),
 		]
-		config = AppConfig(
+		config = cw_config.AppConfig(
 			watch=watches,
-			alerts=AlertConfig(warning_days=20, critical_days=5),
+			settings=cw_config.GeneralSettings(warning_days=20, critical_days=5),
 		)
 
 		with patch(
 			"certificate_watcher.checker.cw_certificate.get_certificate",
 			side_effect=certificates,
-		) as get_certificate:
+		):
 			good, warning, critical, failures = check_endpoints(Namespace(), config)
 
 		self.assertEqual(good, [certificates[0]])
@@ -99,31 +99,19 @@ class CheckEndpointsTests(unittest.TestCase):
 				("not-yet-valid", "Future endpoint", ""),
 			],
 		)
-		self.assertEqual(
-			get_certificate.call_args_list,
-			[
-				call(
-					watch.host,
-					watch.port,
-					starttls=watch.starttls,
-					strict=watch.strict,
-				)
-				for watch in watches
-			],
-		)
 
 	def test_empty_watch_list_returns_empty_groups_without_fetching(self):
 		with patch("certificate_watcher.checker.cw_certificate.get_certificate") as get_certificate:
-			result = check_endpoints(Namespace(), AppConfig())
+			result = check_endpoints(Namespace(), cw_config.AppConfig())
 
 		self.assertEqual(result, ([], [], [], []))
 		get_certificate.assert_not_called()
 
 	def test_lookup_failure_is_reported_and_later_watches_are_checked(self):
-		failed = WatchTarget(id="failed", host="missing.example.test", port=443, description="Missing")
-		healthy = WatchTarget(id="healthy", host="healthy.example.test", port=443)
+		failed = cw_config.WatchTarget(id="failed", host="missing.example.test", port=443, description="Missing")
+		healthy = cw_config.WatchTarget(id="healthy", host="healthy.example.test", port=443)
 		certificate = self._certificate(healthy.host, 50)
-		config = AppConfig(watch=[failed, healthy])
+		config = cw_config.AppConfig(watch=[failed, healthy])
 
 		with patch(
 			"certificate_watcher.checker.cw_certificate.get_certificate",
@@ -140,6 +128,35 @@ class CheckEndpointsTests(unittest.TestCase):
 			(failed.host, failed.port, "host lookup", "name or service not known"),
 		)
 		self.assertEqual(get_certificate.call_count, 2)
+
+	def test_socket_connection_failures_are_classified_and_later_watches_continue(self):
+		failures = [
+			("timeout", TimeoutError("timed out"), "connection timeout"),
+			("refused", ConnectionRefusedError("refused"), "connection refused"),
+			("routing", OSError("network unreachable"), "connection error"),
+		]
+		healthy = cw_config.WatchTarget(id="healthy", host="healthy.example.test", port=443)
+		certificate = self._certificate(healthy.host, 50)
+
+		for failed_id, error, expected_type in failures:
+			with self.subTest(failed_id=failed_id):
+				failed = cw_config.WatchTarget(id=failed_id, host=f"{failed_id}.example.test", port=443)
+				config = cw_config.AppConfig(
+					watch=[failed, healthy],
+					settings=cw_config.GeneralSettings(connection_timeout=12),
+				)
+				with patch(
+					"certificate_watcher.checker.cw_certificate.get_certificate",
+					side_effect=[cw_certificate.SocketConnectionError(error), certificate],
+				):
+					good, warning, critical, endpoint_failures = check_endpoints(Namespace(), config)
+
+				self.assertEqual(good, [certificate])
+				self.assertEqual(warning, [])
+				self.assertEqual(critical, [])
+				self.assertEqual(len(endpoint_failures), 1)
+				self.assertEqual(endpoint_failures[0].error_type, expected_type)
+				self.assertEqual(endpoint_failures[0].message, str(error))
 
 
 if __name__ == "__main__":

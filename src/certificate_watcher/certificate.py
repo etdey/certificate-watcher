@@ -8,11 +8,17 @@ import datetime
 import socket
 import ssl
 from dataclasses import dataclass
-from pprint import pprint
 
 import cryptography.x509
 
 import certificate_watcher.starttls as cw_starttls
+
+
+# Socket connection timeout parameters; units are seconds.
+# These are stricly for socket connection, not host name resolution or TLS handshake
+CONNECTION_TIMEOUT_DEFAULT = 30
+CONNECTION_TIMEOUT_MIN = 1
+CONNECTION_TIMEOUT_MAX = 300
 
 
 @dataclass
@@ -43,6 +49,14 @@ class EndpointFailure:
     cw_starttls: str = ""
 
 
+class SocketConnectionError(OSError):
+    """A failure raised while establishing the endpoint TCP connection."""
+
+    def __init__(self, error: OSError):
+        self.error = error
+        super().__init__(str(error))
+
+
 def create_ssl_context(strict: bool = True) -> ssl.SSLContext:
     """Creates an SSL context for connecting to a TLS server.
 
@@ -59,7 +73,13 @@ def create_ssl_context(strict: bool = True) -> ssl.SSLContext:
     return ssl._create_unverified_context()
 
 
-def _connect_tls(host: str, port: int, starttls: str | None = None, strict: bool = True) -> ssl.SSLSocket:
+def _connect_tls(
+    host: str,
+    port: int,
+    starttls: str | None = None,
+    strict: bool = True,
+    timeout: int = CONNECTION_TIMEOUT_DEFAULT,
+) -> ssl.SSLSocket:
     """Opens a TLS connection to the given host and port, optionally via STARTTLS.
 
     Args:
@@ -71,18 +91,29 @@ def _connect_tls(host: str, port: int, starttls: str | None = None, strict: bool
             hostname of the peer certificate. When False, the connection
             succeeds regardless of trust or hostname mismatches, and only
             the certificate summary information is available. Defaults to True.
+        timeout (int): Socket connection timeout in seconds.
 
     Returns:
         ssl.SSLSocket: The established SSL socket.
     """
     context = create_ssl_context(strict)
-    sock = socket.create_connection((host, port))
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+    except OSError as error:
+        raise SocketConnectionError(error) from error
     if starttls is not None:
         return cw_starttls.starttls(sock, starttls, context, remote_host=host)
     return context.wrap_socket(sock, server_hostname=host)
 
 
-def get_certificate(host: str, port: int, starttls: str | None = None, strict: bool = True, today: datetime.datetime | None = None) -> CertificateSummary:
+def get_certificate(
+    host: str,
+    port: int,
+    starttls: str | None = None,
+    strict: bool = True,
+    timeout: int = CONNECTION_TIMEOUT_DEFAULT,
+    today: datetime.datetime | None = None,
+) -> CertificateSummary:
     """Connects to a host/port and extracts a summary of its SSL/TLS certificate.
 
     Args:
@@ -92,6 +123,7 @@ def get_certificate(host: str, port: int, starttls: str | None = None, strict: b
             or None for a direct TLS connection. Defaults to None.
         strict (bool): Whether to validate the CA chain, signature, and hostname
             of the peer certificate. Defaults to True.
+        timeout (int): Socket connection timeout in seconds.
         today (datetime.datetime | None): The current date and time to use for
             comparisons. Defaults to None, which means the current system time
             will be used.
@@ -102,7 +134,7 @@ def get_certificate(host: str, port: int, starttls: str | None = None, strict: b
     if not isinstance(today, datetime.datetime):
         today = datetime.datetime.now(datetime.timezone.utc)
 
-    with _connect_tls(host, port, starttls=starttls, strict=strict) as ssl_socket:
+    with _connect_tls(host, port, starttls, strict, timeout) as ssl_socket:
         der_cert = ssl_socket.getpeercert(binary_form=True)
         if not der_cert:
             raise ValueError("No certificate found.")

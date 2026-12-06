@@ -12,6 +12,8 @@ from typing import Protocol
 
 import yaml
 
+import certificate_watcher.certificate as cw_certificate
+
 
 class _Readable(Protocol):
     def read(self) -> str: ...
@@ -28,13 +30,24 @@ class WatchTarget:
 
 
 @dataclass
-class AlertConfig:
+class GeneralSettings:
     warning_days: int = 30
     critical_days: int = 10
+    connection_timeout: int = cw_certificate.CONNECTION_TIMEOUT_DEFAULT
 
     def __post_init__(self):
         if self.warning_days <= self.critical_days:
             raise ValueError("warning_days must be greater than critical_days")
+        if (
+            isinstance(self.connection_timeout, bool)
+            or not isinstance(self.connection_timeout, int)
+            or not cw_certificate.CONNECTION_TIMEOUT_MIN <= self.connection_timeout <= cw_certificate.CONNECTION_TIMEOUT_MAX
+        ):
+            raise ValueError(
+                "config.connection_timeout must be an integer between "
+                f"{cw_certificate.CONNECTION_TIMEOUT_MIN} and "
+                f"{cw_certificate.CONNECTION_TIMEOUT_MAX}"
+            )
 
 
 @dataclass
@@ -65,7 +78,7 @@ class NotificationsConfig:
 @dataclass
 class AppConfig:
     watch: list[WatchTarget] = field(default_factory=list)
-    alerts: AlertConfig = field(default_factory=AlertConfig)
+    settings: GeneralSettings = field(default_factory=GeneralSettings)
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
 
 
@@ -117,11 +130,9 @@ def _build_watch_targets(entries: list) -> list[WatchTarget]:
     return targets
 
 
-def _build_alert_config(section: dict) -> AlertConfig:
-    return AlertConfig(
-        warning_days=section.get("warning_days", 30),
-        critical_days=section.get("critical_days", 10),
-    )
+def _build_general_settings(section: dict) -> GeneralSettings:
+    fields = ("warning_days", "critical_days", "connection_timeout")
+    return GeneralSettings(**{field: section[field] for field in fields if field in section})
 
 
 def _build_notifications_config(section: dict) -> NotificationsConfig:
@@ -174,11 +185,14 @@ def _build_notifications_config(section: dict) -> NotificationsConfig:
 
 
 def _parse_config(document: dict) -> AppConfig:
-    return AppConfig(
-        watch=_build_watch_targets(document.get("watch", [])),
-        alerts=_build_alert_config(document.get("config", {})),
-        notifications=_build_notifications_config(document.get("notifications", {})),
-    )
+    try:
+        return AppConfig(
+            watch=_build_watch_targets(document.get("watch", [])),
+            settings=_build_general_settings(document.get("config", {})),
+            notifications=_build_notifications_config(document.get("notifications", {})),
+        )
+    except ValueError as error:
+        raise ValueError(f"Invalid config: {error}") from error
 
 
 def read_config(source: str | os.PathLike | _Readable) -> AppConfig:

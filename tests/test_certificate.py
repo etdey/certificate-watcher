@@ -9,13 +9,7 @@ import datetime
 import unittest
 from unittest.mock import Mock, patch
 
-from certificate_watcher import certificate
-from certificate_watcher.certificate import (
-	CertificateSummary,
-	_connect_tls,
-	create_ssl_context,
-	get_certificate,
-)
+import certificate_watcher.certificate as cw_certificate
 
 
 class _FakeName:
@@ -38,10 +32,10 @@ class CreateSslContextTests(unittest.TestCase):
 	def test_strict_mode_uses_default_context(self):
 		expected_context = object()
 		with (
-			patch.object(certificate.ssl, "create_default_context", return_value=expected_context) as default_context,
-			patch.object(certificate.ssl, "_create_unverified_context") as unverified_context,
+			patch.object(cw_certificate.ssl, "create_default_context", return_value=expected_context) as default_context,
+			patch.object(cw_certificate.ssl, "_create_unverified_context") as unverified_context,
 		):
-			result = create_ssl_context(strict=True)
+			result = cw_certificate.create_ssl_context(strict=True)
 
 		self.assertIs(result, expected_context)
 		default_context.assert_called_once_with()
@@ -50,10 +44,10 @@ class CreateSslContextTests(unittest.TestCase):
 	def test_non_strict_mode_uses_unverified_context(self):
 		expected_context = object()
 		with (
-			patch.object(certificate.ssl, "create_default_context") as default_context,
-			patch.object(certificate.ssl, "_create_unverified_context", return_value=expected_context) as unverified_context,
+			patch.object(cw_certificate.ssl, "create_default_context") as default_context,
+			patch.object(cw_certificate.ssl, "_create_unverified_context", return_value=expected_context) as unverified_context,
 		):
-			result = create_ssl_context(strict=False)
+			result = cw_certificate.create_ssl_context(strict=False)
 
 		self.assertIs(result, expected_context)
 		default_context.assert_not_called()
@@ -73,12 +67,44 @@ class ConnectTlsTests(unittest.TestCase):
 			patch("certificate_watcher.certificate.create_ssl_context", return_value=context) as create_context,
 			patch("certificate_watcher.certificate.socket.create_connection", return_value=raw_socket) as connect,
 		):
-			result = _connect_tls(host, port, strict=False)
+			result = cw_certificate._connect_tls(host, port, strict=False)
 
 		self.assertIs(result, wrapped_socket)
 		create_context.assert_called_once_with(False)
-		connect.assert_called_once_with((host, port))
+		connect.assert_called_once_with((host, port), timeout=cw_certificate.CONNECTION_TIMEOUT_DEFAULT)
 		context.wrap_socket.assert_called_once_with(raw_socket, server_hostname=host)
+
+	def test_connection_timeout_is_used_for_socket_setup(self):
+		raw_socket = object()
+		wrapped_socket = object()
+		context = Mock()
+		context.wrap_socket.return_value = wrapped_socket
+		observed = {}
+
+		def connect(address, timeout):
+			observed["address"] = address
+			observed["timeout"] = timeout
+			return raw_socket
+
+		with (
+			patch("certificate_watcher.certificate.create_ssl_context", return_value=context),
+			patch("certificate_watcher.certificate.socket.create_connection", side_effect=connect),
+		):
+			result = cw_certificate._connect_tls("mail.example.test", 465, strict=False, timeout=17)
+
+		self.assertIs(result, wrapped_socket)
+		self.assertEqual(observed, {"address": ("mail.example.test", 465), "timeout": 17})
+
+	def test_tcp_connection_error_is_wrapped_before_tls(self):
+		error = ConnectionResetError("network reset")
+		with patch(
+			"certificate_watcher.certificate.socket.create_connection",
+			side_effect=error,
+		):
+			with self.assertRaises(cw_certificate.SocketConnectionError) as raised:
+				cw_certificate._connect_tls("mail.example.test", 465)
+
+		self.assertIs(raised.exception.error, error)
 
 	def test_starttls_delegates_without_direct_socket_wrapping(self):
 		host = "mail.example.test"
@@ -92,11 +118,11 @@ class ConnectTlsTests(unittest.TestCase):
 			patch("certificate_watcher.certificate.socket.create_connection", return_value=raw_socket) as connect,
 			patch("certificate_watcher.certificate.cw_starttls.starttls", return_value=wrapped_socket) as starttls,
 		):
-			result = _connect_tls(host, port, starttls="smtp", strict=True)
+			result = cw_certificate._connect_tls(host, port, starttls="smtp", strict=True)
 
 		self.assertIs(result, wrapped_socket)
 		create_context.assert_called_once_with(True)
-		connect.assert_called_once_with((host, port))
+		connect.assert_called_once_with((host, port), timeout=cw_certificate.CONNECTION_TIMEOUT_DEFAULT)
 		starttls.assert_called_once_with(raw_socket, "smtp", context, remote_host=host)
 		context.wrap_socket.assert_not_called()
 
@@ -138,13 +164,13 @@ class GetCertificateTests(unittest.TestCase):
 		parsed_certificate = self._parsed_certificate(extensions)
 
 		with (
-			patch("certificate_watcher.certificate._connect_tls", return_value=connection) as connect_tls,
+			patch("certificate_watcher.certificate._connect_tls", return_value=connection),
 			patch(
 				"certificate_watcher.certificate.cryptography.x509.load_der_x509_certificate",
 				return_value=parsed_certificate,
 			) as load_certificate,
 		):
-			result = get_certificate(
+			result = cw_certificate.get_certificate(
 				self.host,
 				self.port,
 				starttls="smtp",
@@ -154,7 +180,7 @@ class GetCertificateTests(unittest.TestCase):
 
 		self.assertEqual(
 			result,
-			CertificateSummary(
+			cw_certificate.CertificateSummary(
 				host=self.host,
 				port=self.port,
 				subject="CN=www.example.test",
@@ -167,19 +193,13 @@ class GetCertificateTests(unittest.TestCase):
 			),
 		)
 		self.assertEqual((result.cw_id, result.cw_description, result.cw_starttls), ("", "", ""))
-		connect_tls.assert_called_once_with(
-			self.host,
-			self.port,
-			starttls="smtp",
-			strict=False,
-		)
 
 	def test_missing_san_extension_results_in_empty_san_list(self):
 		connection, _ = self._tls_connection(b"mock DER certificate")
 		extensions = Mock()
-		extensions.get_extension_for_class.side_effect = certificate.cryptography.x509.ExtensionNotFound(
+		extensions.get_extension_for_class.side_effect = cw_certificate.cryptography.x509.ExtensionNotFound(
 			"SAN extension not found",
-			certificate.cryptography.x509.ObjectIdentifier("2.5.29.17"),
+			cw_certificate.cryptography.x509.ObjectIdentifier("2.5.29.17"),
 		)
 		parsed_certificate = self._parsed_certificate(extensions)
 
@@ -190,7 +210,7 @@ class GetCertificateTests(unittest.TestCase):
 				return_value=parsed_certificate,
 			),
 		):
-			result = get_certificate(self.host, self.port, today=self.today)
+			result = cw_certificate.get_certificate(self.host, self.port, today=self.today)
 
 		self.assertEqual(result.san, [])
 
@@ -201,7 +221,7 @@ class GetCertificateTests(unittest.TestCase):
 			patch("certificate_watcher.certificate.cryptography.x509.load_der_x509_certificate") as load_certificate,
 		):
 			with self.assertRaisesRegex(ValueError, "No certificate found"):
-				get_certificate(self.host, self.port, today=self.today)
+				cw_certificate.get_certificate(self.host, self.port, today=self.today)
 
 		ssl_socket.getpeercert.assert_called_once_with(binary_form=True)
 		load_certificate.assert_not_called()

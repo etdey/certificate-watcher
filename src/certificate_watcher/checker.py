@@ -28,14 +28,29 @@ def check_endpoints(options: Namespace, cert_config: cw_config.AppConfig) -> Cer
 
     for watch in cert_config.watch:
         try:
-            cert = cw_certificate.get_certificate(watch.host, watch.port, starttls=watch.starttls, strict=watch.strict)
-        except socket.gaierror as e:
+            cert = cw_certificate.get_certificate(
+                watch.host,
+                watch.port,
+                starttls=watch.starttls,
+                strict=watch.strict,
+                timeout=cert_config.settings.connection_timeout,
+            )
+        except (cw_certificate.SocketConnectionError, socket.gaierror) as e:
+            error = e.error if isinstance(e, cw_certificate.SocketConnectionError) else e
+            if isinstance(error, socket.gaierror):
+                error_type = "host lookup"
+            elif isinstance(error, TimeoutError):
+                error_type = "connection timeout"
+            elif isinstance(error, ConnectionRefusedError):
+                error_type = "connection refused"
+            else:
+                error_type = "connection error"
             endpoint_failures.append(
                 cw_certificate.EndpointFailure(
                     host=watch.host,
                     port=watch.port,
-                    error_type="host lookup",
-                    message=e.strerror or str(e),
+                    error_type=error_type,
+                    message=error.strerror or str(error),
                     cw_id=watch.id,
                     cw_description=watch.description,
                     cw_starttls=watch.starttls or "",
@@ -49,9 +64,9 @@ def check_endpoints(options: Namespace, cert_config: cw_config.AppConfig) -> Cer
 
         if cert.time_since_valid.total_seconds() < 0:  # not yet valid
             crit_certs.append(cert)
-        elif cert.time_until_expiration.days <= cert_config.alerts.critical_days:
+        elif cert.time_until_expiration.days <= cert_config.settings.critical_days:
             crit_certs.append(cert)
-        elif cert.time_until_expiration.days <= cert_config.alerts.warning_days:
+        elif cert.time_until_expiration.days <= cert_config.settings.warning_days:
             warn_certs.append(cert)
         else:  # valid with sufficient time before expiration
             good_certs.append(cert)

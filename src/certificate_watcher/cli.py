@@ -21,7 +21,7 @@ def report_console(options: argparse.Namespace, good_certs, warn_certs, crit_cer
             starttls = f" (starttls: {failure.cw_starttls})" if failure.cw_starttls else ""
             print(f"  Endpoint {failure.host}:{failure.port}{starttls}")
             print(f"    Description: {failure.cw_description}")
-            print(f"    Error: {failure.error_type}: {failure.message}")
+            print(f"    Error: {failure.error_type}; {failure.message}")
             print()
 
     groups = [

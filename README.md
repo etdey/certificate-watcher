@@ -102,6 +102,7 @@ These are general operating parameters for monitoring.
 
 - `warning_days` -- days before certificate expiration to start warning
 - `critical_days` -- days before expiration to issue critical alerts
+- `connection_timeout` -- socket connection timeout (1 to 300 seconds)
 
 If a TLS certificate expires in `N` days, this is how it is classified for reporting:
 

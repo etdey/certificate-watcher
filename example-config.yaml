@@ -29,6 +29,7 @@ watch:
 config:
   warning_days: 21
   critical_days: 7
+  connection_timeout: 30
 
 notifications:
   source:
