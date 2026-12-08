@@ -8,6 +8,7 @@ import argparse
 import shlex
 import sys
 
+import certificate_watcher.certificate as cw_certificate
 import certificate_watcher.checker as cw_checker
 import certificate_watcher.config as cw_config
 import certificate_watcher.reporting as cw_reporting
@@ -24,7 +25,7 @@ def report_console(options: argparse.Namespace, good_certs, warn_certs, crit_cer
             print(f"    Error: {failure.error_type}; {failure.message}")
             print()
 
-    groups = [
+    groups: list[tuple[str, list[cw_certificate.CertificateSummary]]] = [
         ('Critical Certificates', crit_certs),
         ('Warning Certificates', warn_certs),
         ('Good Certificates', good_certs),
@@ -36,13 +37,32 @@ def report_console(options: argparse.Namespace, good_certs, warn_certs, crit_cer
 
         print(f"\n{group_name}:")
         for cert in certs:
+            starttls = f" (starttls: {cert.cw_starttls})" if cert.cw_starttls else ""
             unvalidated = " (unvalidated)" if not cert.validated else ""
-            print(f"  Certificate for {cert.host}:{cert.port}{' (starttls: ' + cert.cw_starttls + ')' if cert.cw_starttls else ''}")
+
+            started_text = "None"
+            if cert.time_since_valid is not None:
+                days_ago = f"{cw_reporting.plural(cert.time_since_valid.days, 'day')} ago"
+                started_text = f"{cert.not_before}, ({cert.time_since_valid.days} {days_ago})"
+
+            expires_text = "None"
+            if cert.time_until_expiration is not None:
+                days_left = f"{cw_reporting.plural(cert.time_until_expiration.days, 'day')} left"
+                expires_text = f"{cert.not_after}, ({cert.time_until_expiration.days} {days_left})"
+
+            verification_text = ""
+            if cert.verification_error:
+                verif_label = cw_certificate.verification_label(cert.verify_code)
+                verification_text = f"{verif_label}; {cert.verification_error}"
+
+            print(f"  Certificate for {cert.host}:{cert.port}{starttls}")
             print(f"    Description: {cert.cw_description}")
             print(f"    Subject: {cert.subject}{unvalidated}")
-            print(f"    Issuer: {cert.issuer}{unvalidated}")
-            print(f"    Started: {cert.time_since_valid.days} days ago")
-            print(f"    Expires: {cert.not_after}, ({cert.time_until_expiration.days} days left)")
+            print(f"    Issuer: {cert.issuer}")
+            print(f"    Started: {started_text}")
+            print(f"    Expires: {expires_text}")
+            if verification_text:
+                print(f"    Verification: {verification_text}")
             print()
 
 

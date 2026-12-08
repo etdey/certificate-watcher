@@ -10,7 +10,13 @@ from argparse import Namespace
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate
 
+import certificate_watcher.certificate as cw_certificate
 from certificate_watcher.config import AppConfig
+
+
+def plural(count, word, suffix='s'):
+    """Pluralize word based on count with optional alternate suffix."""
+    return word if abs(count) == 1 else word + suffix
 
 
 def _send_email_report(options: Namespace, cw_config: AppConfig, output_groups) -> None:
@@ -47,17 +53,34 @@ def _send_email_report(options: Namespace, cw_config: AppConfig, output_groups) 
 
             starttls = f" (starttls: {cert.cw_starttls})" if cert.cw_starttls else ""
             unvalidated = " (unvalidated)" if not cert.validated else ""
+
+            started_text = "None"
+            if cert.time_since_valid is not None:
+                days_ago = f"{plural(cert.time_since_valid.days, 'day')} ago"
+                started_text = f"{cert.not_before}, ({cert.time_since_valid.days} {days_ago})"
+
+            expires_text = "None"
+            if cert.time_until_expiration is not None:
+                days_left = f"{plural(cert.time_until_expiration.days, 'day')} left"
+                expires_text = f"{cert.not_after}, ({cert.time_until_expiration.days} {days_left})"
+
+            verification_text = ""
+            if cert.verification_error:
+                verif_label = cw_certificate.verification_label(cert.verify_code)
+                verification_text = f"{verif_label}; {cert.verification_error}"
+
+            certificate_lines = [
+                f"{marker} Certificate for {cert.host}:{cert.port}{starttls}",
+                f"\tDescription: {cert.cw_description}",
+                f"\tSubject: {cert.subject}{unvalidated}",
+                f"\tIssuer: {cert.issuer}",
+                f"\tStarted: {started_text}",
+                f"\tExpires: {expires_text}",
+            ]
+            if verification_text:
+                certificate_lines.append(f"\tVerification: {verification_text}")
             blocks.append(
-                "\n".join(
-                    (
-                        f"{marker} Certificate for {cert.host}:{cert.port}{starttls}",
-                        f"\tDescription: {cert.cw_description}",
-                        f"\tSubject: {cert.subject}{unvalidated}",
-                        f"\tIssuer: {cert.issuer}{unvalidated}",
-                        f"\tStarted: {cert.not_before}, ({cert.time_since_valid.days} days ago)",
-                        f"\tExpires: {cert.not_after}, ({cert.time_until_expiration.days} days left)",
-                    )
-                )
+                "\n".join(certificate_lines)
             )
     body = "\n\n".join(blocks)
 

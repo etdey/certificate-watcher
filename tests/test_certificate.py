@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import certificate_watcher.certificate as cw_certificate
+from certificate_watcher.reporting import plural
 
 
 class _FakeName:
@@ -104,7 +105,7 @@ class ConnectTlsTests(unittest.TestCase):
 			with self.assertRaises(cw_certificate.SocketConnectionError) as raised:
 				cw_certificate._connect_tls("mail.example.test", 465)
 
-		self.assertIs(raised.exception.error, error)
+		self.assertIs(raised.exception.exception, error)
 
 	def test_starttls_delegates_without_direct_socket_wrapping(self):
 		host = "mail.example.test"
@@ -214,17 +215,76 @@ class GetCertificateTests(unittest.TestCase):
 
 		self.assertEqual(result.san, [])
 
-	def test_empty_der_certificate_raises_before_parsing(self):
+	def test_empty_der_certificate_returns_placeholder(self):
 		connection, ssl_socket = self._tls_connection(b"")
 		with (
 			patch("certificate_watcher.certificate._connect_tls", return_value=connection),
 			patch("certificate_watcher.certificate.cryptography.x509.load_der_x509_certificate") as load_certificate,
 		):
-			with self.assertRaisesRegex(ValueError, "No certificate found"):
-				cw_certificate.get_certificate(self.host, self.port, today=self.today)
+			result = cw_certificate.get_certificate(self.host, self.port, today=self.today)
 
 		ssl_socket.getpeercert.assert_called_once_with(binary_form=True)
 		load_certificate.assert_not_called()
+		self.assertTrue(result.verification_error)
+		self.assertIsNone(result.not_before)
+		self.assertIsNone(result.time_until_expiration)
+
+	def test_verification_failure_retries_unverified_and_retains_failure(self):
+		class VerificationFailure(cw_certificate.ssl.SSLCertVerificationError):
+			@property
+			def verify_code(self):
+				return 10
+
+			@property
+			def verify_message(self):
+				return "certificate has expired"
+
+		retry_connection, _ = self._tls_connection(b"mock DER certificate")
+		extensions = Mock()
+		extensions.get_extension_for_class.side_effect = cw_certificate.cryptography.x509.ExtensionNotFound(
+			"SAN extension not found",
+			cw_certificate.cryptography.x509.ObjectIdentifier("2.5.29.17"),
+		)
+		parsed_certificate = self._parsed_certificate(extensions)
+
+		with (
+			patch("certificate_watcher.certificate._connect_tls", side_effect=[VerificationFailure(), retry_connection]),
+			patch(
+				"certificate_watcher.certificate.cryptography.x509.load_der_x509_certificate",
+				return_value=parsed_certificate,
+			),
+		):
+			result = cw_certificate.get_certificate(self.host, self.port, today=self.today)
+
+		self.assertFalse(result.validated)
+		self.assertEqual(result.verify_code, 10)
+		self.assertEqual(result.verification_error, "certificate has expired")
+		self.assertEqual(result.time_until_expiration, datetime.timedelta(days=65))
+
+	def test_verification_retry_failure_returns_placeholder(self):
+		class VerificationFailure(cw_certificate.ssl.SSLCertVerificationError):
+			verify_code = 9
+			verify_message = "certificate is not yet valid"
+
+		with patch(
+			"certificate_watcher.certificate._connect_tls",
+			side_effect=[VerificationFailure(), cw_certificate.SocketConnectionError(TimeoutError("timed out"))],
+		):
+			result = cw_certificate.get_certificate(self.host, self.port, today=self.today)
+
+		self.assertFalse(result.validated)
+		self.assertEqual(result.verify_code, 9)
+		self.assertEqual(result.verification_error, "certificate is not yet valid")
+		self.assertIsNone(result.not_before)
+		self.assertIsNone(result.time_until_expiration)
+
+	def test_unrelated_tls_failure_does_not_retry(self):
+		error = cw_certificate.ssl.SSLError("handshake failed")
+		with patch("certificate_watcher.certificate._connect_tls", side_effect=error) as connect:
+			with self.assertRaises(cw_certificate.ssl.SSLError):
+				cw_certificate.get_certificate(self.host, self.port, today=self.today)
+
+		connect.assert_called_once()
 
 
 if __name__ == "__main__":

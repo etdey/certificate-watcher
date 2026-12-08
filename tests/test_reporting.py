@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from certificate_watcher.certificate import EndpointFailure
 from certificate_watcher.config import EmailNotification, MailhostConfig, NotificationsConfig, AppConfig
-from certificate_watcher.reporting import _send_email_report, send_reports
+from certificate_watcher.reporting import _send_email_report, send_reports, plural
 
 
 class ReportingTests(unittest.TestCase):
@@ -53,6 +53,12 @@ class ReportingTests(unittest.TestCase):
 		self.assertIn(failure.host, body)
 		self.assertIn(failure.error_type, body)
 		self.assertIn(failure.message, body)
+
+	def test_pluralization(self):
+		self.assertEqual(plural(1, "day"), "day")   # singular
+		self.assertEqual(plural(-1, "day"), "day")  # negative singular
+		self.assertEqual(plural(3, "day"), "days")  # default suffix
+		self.assertEqual(plural(0, "box", "es"), "boxes")  # alternate suffix
 
 
 if __name__ == "__main__":

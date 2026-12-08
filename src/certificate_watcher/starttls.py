@@ -13,6 +13,15 @@ import ssl
 PROTOCOLS = ["smtp", "imap"]
 
 
+class StartTLSError(OSError):
+    """A failure raised while negotiating a STARTTLS protocol."""
+
+    def __init__(self, protocol: str, exception: Exception):
+        self.protocol = protocol
+        self.exception = exception
+        super().__init__(str(exception))
+
+
 def starttls(sock: socket.socket, protocol: str, context: ssl.SSLContext,
              remote_host: str | None = None) -> ssl.SSLSocket:
     """Initiates a STARTTLS handshake for the given protocol over the provided socket.
@@ -40,7 +49,18 @@ def starttls(sock: socket.socket, protocol: str, context: ssl.SSLContext,
     if sock.family not in (socket.AF_INET, socket.AF_INET6):
         raise ValueError(f"Unsupported socket family: {sock.family}")
 
-    return _handler[protocol](sock, context, remote_host)
+    # Any exception not specifically caught crashes the program
+    try:
+        return _handler[protocol](sock, context, remote_host)
+    except ssl.SSLError:
+        """SSL protocol handshake failed; raise as-is"""
+        raise
+    except (smtplib.SMTPException, imaplib.IMAP4.error, TimeoutError, ConnectionError) as e:
+        """Variations of STARTTLS handshake problems"""
+        raise StartTLSError(protocol, e) from e
+
+    # Fail-safe; we should never reach this point
+    raise RuntimeError("Unexpected error in STARTTLS handling")
 
 
 def _smtp_starttls(sock: socket.socket, context: ssl.SSLContext, host: str | None = None) -> ssl.SSLSocket:

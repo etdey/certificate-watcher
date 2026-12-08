@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import certificate_watcher.certificate as cw_certificate
 import certificate_watcher.config as cw_config
+import certificate_watcher.starttls as cw_starttls
 from certificate_watcher.checker import check_endpoints
 
 
@@ -157,6 +158,44 @@ class CheckEndpointsTests(unittest.TestCase):
 				self.assertEqual(len(endpoint_failures), 1)
 				self.assertEqual(endpoint_failures[0].error_type, expected_type)
 				self.assertEqual(endpoint_failures[0].message, str(error))
+
+	def test_starttls_failure_is_reported_and_later_watches_continue(self):
+		failed = cw_config.WatchTarget(id="failed", host="smtp.example.test", port=587, starttls="smtp")
+		healthy = cw_config.WatchTarget(id="healthy", host="healthy.example.test", port=443)
+		certificate = self._certificate(healthy.host, 50)
+		config = cw_config.AppConfig(watch=[failed, healthy])
+		error = cw_starttls.StartTLSError("smtp", ConnectionError("greeting failed"))
+
+		with patch(
+			"certificate_watcher.checker.cw_certificate.get_certificate",
+			side_effect=[error, certificate],
+		):
+			good, warning, critical, endpoint_failures = check_endpoints(Namespace(), config)
+
+		self.assertEqual(good, [certificate])
+		self.assertEqual(warning, [])
+		self.assertEqual(critical, [])
+		self.assertEqual(endpoint_failures[0].error_type, "STARTTLS negotiation")
+		self.assertIn("smtp", endpoint_failures[0].message)
+
+	def test_verification_failure_is_always_critical(self):
+		certificate = self._certificate("verified.example.test", 50)
+		certificate.verification_error = "certificate has expired"
+		certificate.verify_code = 10
+		config = cw_config.AppConfig(
+			watch=[cw_config.WatchTarget(id="verified", host=certificate.host, port=443)],
+		)
+
+		with patch(
+			"certificate_watcher.checker.cw_certificate.get_certificate",
+			return_value=certificate,
+		):
+			good, warning, critical, endpoint_failures = check_endpoints(Namespace(), config)
+
+		self.assertEqual(good, [])
+		self.assertEqual(warning, [])
+		self.assertEqual(critical, [certificate])
+		self.assertEqual(endpoint_failures, [])
 
 
 if __name__ == "__main__":

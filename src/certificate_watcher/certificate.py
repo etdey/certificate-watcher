@@ -27,12 +27,14 @@ class CertificateSummary:
     port: int
     subject: str
     issuer: str
-    not_before: datetime.datetime
-    not_after: datetime.datetime
-    time_since_valid: datetime.timedelta
-    time_until_expiration: datetime.timedelta
+    not_before: datetime.datetime | None
+    not_after: datetime.datetime | None
+    time_since_valid: datetime.timedelta | None
+    time_until_expiration: datetime.timedelta | None
     san: list[str]
     validated: bool = False
+    verification_error: str = ""
+    verify_code: int | None = None
     cw_id: str = ""
     cw_description: str = ""
     cw_starttls: str = ""
@@ -52,9 +54,28 @@ class EndpointFailure:
 class SocketConnectionError(OSError):
     """A failure raised while establishing the endpoint TCP connection."""
 
-    def __init__(self, error: OSError):
-        self.error = error
-        super().__init__(str(error))
+    def __init__(self, exception: OSError):
+        self.exception = exception
+        super().__init__(str(exception))
+
+
+class NoCertificateError(OSError):
+    """A successful TLS connection that presented no peer certificate."""
+
+
+def verification_label(verify_code: int | None) -> str:
+    """Returns the short status label for an OpenSSL verification code."""
+    if verify_code == 10:
+        return "expired"
+    if verify_code == 9:
+        return "not yet valid"
+    if verify_code in (18, 19, 20, 21):
+        return "untrusted chain"
+    if verify_code == 62:
+        return "hostname mismatch"
+    if verify_code is None:
+        return "no certificate"
+    return "other"
 
 
 def create_ssl_context(strict: bool = True) -> ssl.SSLContext:
@@ -99,11 +120,71 @@ def _connect_tls(
     context = create_ssl_context(strict)
     try:
         sock = socket.create_connection((host, port), timeout=timeout)
-    except OSError as error:
-        raise SocketConnectionError(error) from error
-    if starttls is not None:
-        return cw_starttls.starttls(sock, starttls, context, remote_host=host)
-    return context.wrap_socket(sock, server_hostname=host)
+    except OSError as e:
+        raise SocketConnectionError(e) from e
+    try:
+        if starttls is not None:
+            return cw_starttls.starttls(sock, starttls, context, remote_host=host)
+        return context.wrap_socket(sock, server_hostname=host)
+    except BaseException:
+        sock.close()
+        raise
+
+
+def _read_certificate(
+    host: str,
+    port: int,
+    starttls: str | None,
+    strict: bool,
+    timeout: int,
+    today: datetime.datetime,
+) -> CertificateSummary:
+    with _connect_tls(host, port, starttls, strict, timeout) as ssl_socket:
+        der_cert = ssl_socket.getpeercert(binary_form=True)
+        if not der_cert:
+            raise NoCertificateError("No certificate presented.")
+
+        cert = cryptography.x509.load_der_x509_certificate(der_cert)
+
+        subject = cert.subject.rfc4514_string()
+        issuer = cert.issuer.rfc4514_string()
+        not_before = cert.not_valid_before_utc
+        not_after = cert.not_valid_after_utc
+
+        san = []
+        try:
+            san_extension = cert.extensions.get_extension_for_class(cryptography.x509.SubjectAlternativeName)
+            san = [str(san) for san in san_extension.value]
+        except cryptography.x509.ExtensionNotFound:
+            san = []
+
+        return CertificateSummary(
+            host=host,
+            port=port,
+            subject=subject,
+            issuer=issuer,
+            not_before=not_before,
+            not_after=not_after,
+            time_since_valid=today - not_before,
+            time_until_expiration=not_after - today,
+            san=san,
+            validated=strict,
+        )
+
+
+def _placeholder_certificate(host: str, port: int) -> CertificateSummary:
+    return CertificateSummary(
+        host=host,
+        port=port,
+        subject="",
+        issuer="",
+        not_before=None,
+        not_after=None,
+        time_since_valid=None,
+        time_until_expiration=None,
+        san=[],
+        validated=False,
+    )
 
 
 def get_certificate(
@@ -134,34 +215,21 @@ def get_certificate(
     if not isinstance(today, datetime.datetime):
         today = datetime.datetime.now(datetime.timezone.utc)
 
-    with _connect_tls(host, port, starttls, strict, timeout) as ssl_socket:
-        der_cert = ssl_socket.getpeercert(binary_form=True)
-        if not der_cert:
-            raise ValueError("No certificate found.")
-
-        cert = cryptography.x509.load_der_x509_certificate(der_cert)
-
-        subject = cert.subject.rfc4514_string()
-        issuer = cert.issuer.rfc4514_string()
-        not_before = cert.not_valid_before_utc
-        not_after = cert.not_valid_after_utc
-
-        san = []
+    try:
+        return _read_certificate(host, port, starttls, strict, timeout, today)
+    except NoCertificateError as e:
+        cert = _placeholder_certificate(host, port)
+        cert.verification_error = str(e)
+        return cert
+    except ssl.SSLCertVerificationError as verify_exc:
         try:
-            san_extension = cert.extensions.get_extension_for_class(cryptography.x509.SubjectAlternativeName)
-            san = [str(san) for san in san_extension.value]
-        except cryptography.x509.ExtensionNotFound:
-            san = []
+            # try parsing certificate details without strict verification
+            cert = _read_certificate(host, port, starttls, False, timeout, today)
+        except OSError:
+            cert = _placeholder_certificate(host, port)
 
-        return CertificateSummary(
-            host = host,
-            port = port,
-            subject = subject,
-            issuer = issuer,
-            not_before = not_before,
-            not_after = not_after,
-            time_since_valid = today - not_before,
-            time_until_expiration = not_after - today,
-            san = san,
-            validated = strict,
-        )
+        # regardless of non-strict success, record original exception details
+        cert.verification_error = verify_exc.verify_message
+        cert.verify_code = verify_exc.verify_code
+        cert.validated = False
+        return cert

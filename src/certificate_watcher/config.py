@@ -191,8 +191,8 @@ def _parse_config(document: dict) -> AppConfig:
             settings=_build_general_settings(document.get("config", {})),
             notifications=_build_notifications_config(document.get("notifications", {})),
         )
-    except ValueError as error:
-        raise ValueError(f"Invalid config: {error}") from error
+    except ValueError as e:
+        raise ValueError(f"Invalid config: {e}") from e
 
 
 def read_config(source: str | os.PathLike | _Readable) -> AppConfig:
