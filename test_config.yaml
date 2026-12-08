@@ -1,0 +1,72 @@
+#
+# Test Certificate Watcher Configuration
+#
+watch:
+  - id: test-valid-baseline
+    description: BadSSL valid wildcard certificate endpoint
+    host: badssl.com
+    port: 443
+
+  - id: test-expired-cert
+    description: BadSSL expired certificate test endpoint
+    host: expired.badssl.com
+    port: 443
+
+  - id: test-self-signed-cert
+    description: BadSSL self-signed certificate test endpoint
+    host: self-signed.badssl.com
+    port: 443
+
+  - id: test-untrusted-root-cert
+    description: BadSSL untrusted root certificate test endpoint
+    host: untrusted-root.badssl.com
+    port: 443
+
+  - id: test-incomplete-chain-cert
+    description: BadSSL incomplete chain certificate test endpoint
+    host: incomplete-chain.badssl.com
+    port: 443
+
+  - id: test-wrong-host-name
+    description: Host with wrong name in certificate
+    host: wrong.host.badssl.com
+    port: 443
+
+  - id: test-host-no-such-port-refused
+    description: Host with closed port (immediate TCP connection refused)
+    host: localhost
+    port: 56789
+
+  ## Adds test delay for DNS resolution timeout
+  # - id: test-no-dns-response-host
+  #   description: Host resolution timeout (depends on local mDNS resolver)
+  #   host: no-one-is-home-123.local
+  #   port: 443
+
+  ## Adds test delay for socket timeout
+  # - id: test-host-no-such-port-timeout
+  #   description: Non-routable TEST-NET IP with closed port (TCP SYN timeout)
+  #   host: 192.0.2.1
+  #   port: 31432
+
+  ## Adds test delay for socket timeout
+  # - id: test-offline-host
+  #   description: Offline host with valid DNS name (resolves to RFC 5737 TEST-NET-1)
+  #   host: 192.0.2.1.nip.io
+  #   port: 443
+
+config:
+  warning_days: 21
+  critical_days: 7
+
+notifications:
+  source:
+    email:
+      address: no-reply@example.com
+      from: Certificate Watcher
+      mailhost:
+        host: smtp.example.com
+  destinations:
+    - type: email
+      address: cert-admin@example.com
+      to: Certificate Administrator
