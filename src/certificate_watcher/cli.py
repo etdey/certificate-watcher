@@ -102,7 +102,12 @@ def main(argv: list[str] | None = None) -> int:
     if options.console:
         report_console(options, good_certs, warn_certs, crit_certs, endpoint_failures)
     else:
-        cw_reporting.send_reports(options, cert_config, good_certs, warn_certs, crit_certs, endpoint_failures)
+        try:
+            cw_reporting.send_reports(options, cert_config, good_certs, warn_certs, crit_certs, endpoint_failures)
+        except Exception as e:
+            error_type = type(e).__name__
+            print(f"Report delivery failed. Error: {error_type}; {e}", file=sys.stderr)
+            return 1
 
     return 0
 

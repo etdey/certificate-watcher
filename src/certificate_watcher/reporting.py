@@ -96,17 +96,18 @@ def _send_email_report(options: Namespace, cw_config: AppConfig, output_groups) 
     if mailhost is None:
         raise ValueError("email notifications require notifications.source.email.mailhost.host")
 
-    with smtplib.SMTP(mailhost.host, mailhost.port) as smtp:
+    timeout = cw_config.settings.connection_timeout
+    with smtplib.SMTP(mailhost.host, mailhost.port, timeout=timeout) as smtp:
         smtp.ehlo()
         starttls_succeeded = False
         try:
             smtp.starttls(context=ssl.create_default_context())
             smtp.ehlo()  # second EHLO required by RFC 3207 after STARTTLS
             starttls_succeeded = True
-            # TODO: Add application logging here for successful STARTTLS
+            # TODO: Add application info logging here for successful STARTTLS
         except smtplib.SMTPNotSupportedError:
             # STARTTLS is not supported by the server
-            # TODO: Add application logging here for failed STARTTLS
+            # TODO: Add application error logging here for failed STARTTLS
             pass
 
         # Authenticate with the server under these conditions:
@@ -118,13 +119,15 @@ def _send_email_report(options: Namespace, cw_config: AppConfig, output_groups) 
         if mailhost.user is not None and (starttls_succeeded or not mailhost.secure_auth):
             try:
                 smtp.login(mailhost.user, mailhost.password or "")
-                # TODO: Add application logging here for successful authentication
+                # TODO: Add application info logging here for successful authentication
             except (smtplib.SMTPException, OSError):
                 # Auth failed, but give it a best-effort attempt w/o auth
-                # TODO: Add application logging here for failed authentication
+                # TODO: Add application error logging here for failed authentication
                 pass
 
-        # Pipeline all individual email messages through open SMTP connection
+        # Pipeline all individual email messages through open SMTP connection; if an
+        # individual recipient address is refused, continue with the next one.
+        #
         for destination in email_destinations:
             message = EmailMessage()
             message["From"] = formataddr((destination.from_name, destination.from_address))
@@ -138,8 +141,10 @@ def _send_email_report(options: Namespace, cw_config: AppConfig, output_groups) 
             try:
                 smtp.send_message(message)
                 # TODO: Add application logging here for successful send to recipient
-            except (smtplib.SMTPException, OSError):
-                # TODO: Add application logging here for failed email send
+            except smtplib.SMTPRecipientsRefused:
+                # The session remains usable after the refusal, so continue with the next recipient.
+                # Any other failure compromises the MTA conversation, the exception is uncaught and raised to caller.
+                # TODO: Add application error logging for invalid recipient
                 pass
 
 
