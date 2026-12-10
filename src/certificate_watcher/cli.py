@@ -7,11 +7,17 @@ Copyright (c) 2026 Eric Dey. All rights reserved.
 import argparse
 import shlex
 import sys
+from importlib.metadata import metadata
 
 import certificate_watcher.certificate as cw_certificate
 import certificate_watcher.checker as cw_checker
 import certificate_watcher.config as cw_config
 import certificate_watcher.reporting as cw_reporting
+
+
+_project_name_ = "certificate-watcher"  # must match the pyproject.toml name
+_package_metadata = metadata(_project_name_)
+_package_version_ = f"{_package_metadata['Name']} {_package_metadata['Version']}"
 
 
 def report_console(options: argparse.Namespace, good_certs, warn_certs, crit_certs, endpoint_failures) -> None:
@@ -85,6 +91,7 @@ def main(argv: list[str] | None = None) -> int:
             argv = argv[:1] + shlex.split(additionalArgs)
 
     # global options
+    parser.add_argument("--version", action="version", version=_package_version_)
     parser.add_argument("--config", "-c", metavar="FILE", required=True, help="YAML configuration file")
     parser.add_argument("--console", action="store_true", help="output to console only")
     parser.add_argument("--report", "-r", action="append", choices=report_choices, help="groups to report; multiples allowed (default: all groups)")
