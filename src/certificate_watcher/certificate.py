@@ -15,7 +15,6 @@ import certificate_watcher.starttls as cw_starttls
 
 
 # Socket connection timeout parameters; units are seconds.
-# These are stricly for socket connection, not host name resolution or TLS handshake
 CONNECTION_TIMEOUT_DEFAULT = 30
 CONNECTION_TIMEOUT_MIN = 1
 CONNECTION_TIMEOUT_MAX = 300
