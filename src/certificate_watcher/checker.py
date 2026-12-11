@@ -22,6 +22,18 @@ CertificateCheckResult = tuple[
 ]
 
 
+def _failure(watch: cw_config.WatchTarget, error_type: str, message: str) -> cw_certificate.EndpointFailure:
+    return cw_certificate.EndpointFailure(
+        host=watch.host,
+        port=watch.port,
+        error_type=error_type,
+        message=message,
+        cw_id=watch.id,
+        cw_description=watch.description,
+        cw_starttls=watch.starttls or "",
+    )
+
+
 def check_endpoints(options: Namespace, cert_config: cw_config.AppConfig) -> CertificateCheckResult:
     good_certs = []
     warn_certs = []
@@ -47,43 +59,13 @@ def check_endpoints(options: Namespace, cert_config: cw_config.AppConfig) -> Cer
                 error_type = "connection refused"
             else:
                 error_type = "connection error"
-            endpoint_failures.append(
-                cw_certificate.EndpointFailure(
-                    host=watch.host,
-                    port=watch.port,
-                    error_type=error_type,
-                    message=orig_exc.strerror or str(orig_exc),
-                    cw_id=watch.id,
-                    cw_description=watch.description,
-                    cw_starttls=watch.starttls or "",
-                )
-            )
+            endpoint_failures.append(_failure(watch, error_type, orig_exc.strerror or str(orig_exc)))
             continue
         except cw_starttls.StartTLSError as e:
-            endpoint_failures.append(
-                cw_certificate.EndpointFailure(
-                    host=watch.host,
-                    port=watch.port,
-                    error_type="STARTTLS negotiation",
-                    message=f"{e.protocol}: {e.exception}",
-                    cw_id=watch.id,
-                    cw_description=watch.description,
-                    cw_starttls=watch.starttls or "",
-                )
-            )
+            endpoint_failures.append(_failure(watch, "STARTTLS negotiation", f"{e.protocol}: {e.exception}"))
             continue
         except (ssl.SSLError, TimeoutError, ConnectionError) as e:
-            endpoint_failures.append(
-                cw_certificate.EndpointFailure(
-                    host=watch.host,
-                    port=watch.port,
-                    error_type="TLS handshake",
-                    message=str(e),
-                    cw_id=watch.id,
-                    cw_description=watch.description,
-                    cw_starttls=watch.starttls or "",
-                )
-            )
+            endpoint_failures.append(_failure(watch, "TLS handshake", str(e)))
             continue
 
         cert.cw_id = watch.id
